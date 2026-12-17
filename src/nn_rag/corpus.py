@@ -6,7 +6,9 @@ retrieval wants short ones (about 200 words) so a hit points at one idea.
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 # Project Gutenberg wraps every book in a licence header and footer.
@@ -85,43 +87,65 @@ def paragraphs(doc: Document) -> list[Paragraph]:
     return out
 
 
-def chunk_document(doc: Document, max_words: int) -> list[Chunk]:
-    """Packs whole paragraphs into chunks of at most `max_words` words.
+Length = Callable[[str], int]
 
-    A paragraph longer than `max_words` becomes several chunks on its own.
-    Chunks never cross paragraph boundaries mid-way, so a chunk reads like
-    a passage from the book rather than a random window.
+
+def word_count(text: str) -> int:
+    return len(text.split())
+
+
+def chunk_document(
+    doc: Document, max_len: int, length: Length = word_count
+) -> list[Chunk]:
+    """Packs paragraphs into chunks with `length(chunk) <= max_len`.
+
+    `length` counts words by default; the fine-tune passes the model's
+    tokenizer instead, because the training limit is in tokens and maths
+    prose (formulas, Greek, footnotes) can need 3 or more tokens per word.
+
+    Chunks start at paragraph boundaries where possible, so a chunk reads
+    like a passage from the book rather than a random window. A paragraph
+    that is too long on its own is split at sentence ends, and a sentence
+    that is too long at word boundaries.
     """
     chunks: list[Chunk] = []
-    words: list[str] = []
-    start = 0
-
-    def flush() -> None:
-        nonlocal words
-        if words:
-            chunks.append(Chunk(doc.name, doc.title, start, " ".join(words)))
-            words = []
-
+    text, start = "", 0
     for para in paragraphs(doc):
-        para_words = para.text.split()
-        if len(words) + len(para_words) > max_words:
-            flush()
-        if not words:
-            start = para.line
-        if len(para_words) > max_words:
-            for i in range(0, len(para_words), max_words):
-                chunks.append(
-                    Chunk(
-                        doc.name,
-                        doc.title,
-                        para.line,
-                        " ".join(para_words[i : i + max_words]),
-                    )
-                )
-            continue
-        words.extend(para_words)
-    flush()
+        for piece in split_to_fit(para.text, max_len, length):
+            joined = f"{text} {piece}" if text else piece
+            if text and length(joined) > max_len:
+                chunks.append(Chunk(doc.name, doc.title, start, text))
+                joined = piece
+            if joined == piece:
+                start = para.line
+            text = joined
+    if text:
+        chunks.append(Chunk(doc.name, doc.title, start, text))
     return chunks
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?;:])\s+")
+
+
+def split_to_fit(text: str, max_len: int, length: Length) -> list[str]:
+    """Splits `text` into pieces that each satisfy `length(piece) <= max_len`.
+
+    Only a single "word" longer than `max_len` stays too long; the trainer
+    truncates it.
+    """
+    if length(text) <= max_len:
+        return [text]
+    sentences = _SENTENCE_END.split(text)
+    if len(sentences) == 1:
+        words = text.split()
+        if len(words) == 1:
+            return [text]
+        # Equal parts, as few as the length allows; a part that still does
+        # not fit is split again.
+        n = min(len(words), -(-length(text) // max_len))
+        bounds = [len(words) * i // n for i in range(n + 1)]
+        sentences = [" ".join(words[a:b]) for a, b in pairwise(bounds)]
+    return [p for s in sentences for p in split_to_fit(s, max_len, length)]
 
 
 def chunk_corpus(root: Path, max_words: int) -> list[Chunk]:

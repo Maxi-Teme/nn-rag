@@ -84,36 +84,44 @@ embedder.
 uv run nn-rag prepare data/corpus/maths --out runs/maths
 ```
 
-This writes `runs/maths/data/{train,valid}.jsonl` (passages of about 400
-words, 5% held out for validation) and `runs/maths/lora.yaml`, the
-training config with the number of iterations for 2 epochs. Read the
-config: every value is a starting point, not a tuned one.
+This writes `runs/maths/data/{train,valid}.jsonl` and
+`runs/maths/lora.yaml`, the training config with the number of iterations
+for 2 epochs. Every value in it is a starting point, not a tuned one.
+
+Each training example is at most 512 tokens (`--max-tokens`), counted with
+the model's own tokenizer, so nothing is truncated. Word counts are not
+enough: in maths prose a word can cost 3 or more tokens. 5% of the
+examples are held out for validation. `prepare` prints the total number
+of training tokens.
 
 Do a short test run first to see speed and memory:
 
 ```sh
-uv run mlx_lm.lora -c runs/maths/lora.yaml --iters 40
+uv run nn-rag train -c runs/maths/lora.yaml --iters 40
 ```
 
-It prints the training loss every 20 iterations, plus iterations per
-second and peak memory. Multiply to estimate the full run, then start it:
+`nn-rag train` is `mlx_lm.lora --train` and takes all of its options. It
+adds a line every 20 iterations with peak memory and iterations per
+second, because mlx-lm's own display shows only tokens per second.
+Divide the training tokens from `prepare` by the tok/s to estimate the
+full run. Then start it:
 
 ```sh
-uv run mlx_lm.lora -c runs/maths/lora.yaml
+uv run nn-rag train -c runs/maths/lora.yaml
 ```
 
-Watch two numbers. *Train loss* should fall. *Val loss* (every 200
-iterations, on the held-out passages) should fall too; if it starts rising
-while train loss keeps falling, the model is memorising rather than
-learning, so stop and use an earlier checkpoint from
-`runs/maths/adapters/`. The final adapter is
-`runs/maths/adapters/adapters.safetensors`.
+Watch two numbers. *Train loss* should fall. *Val loss* is computed about
+10 times per run on 25 held-out passages, and it should fall too. If it
+starts rising while train loss keeps falling, the model is memorising
+rather than learning. Stop, and use the checkpoint saved at the last good
+validation (`runs/maths/adapters/00NNNNN_adapters.safetensors`, copied
+over `adapters.safetensors`).
 
-Memory: Qwen3-8B-4bit with these settings needs roughly 10 to 14 GB of
-unified memory. On a 16 GB Mac use `--model mlx-community/Qwen3-4B-4bit`
-in `prepare`, or lower `num_layers` in the config. mlx-lm also supports
-newer models such as Qwen3.5 (e.g. `mlx-community/Qwen3.5-9B-MLX-4bit`);
-check with a 40-iteration test run before committing hours to one.
+Memory: if peak memory gets close to your Mac's RAM, lower `num_layers`
+in the config or `--max-tokens` in `prepare`, or use a smaller model such
+as `--model mlx-community/Qwen3-4B-4bit`. mlx-lm also supports newer
+models such as Qwen3.5 (e.g. `mlx-community/Qwen3.5-9B-MLX-4bit`). Check
+any model with a 40-iteration test run before committing hours to it.
 
 Try it:
 
@@ -182,7 +190,8 @@ if it refuses, keep using the MLX backend, which needs no export.
 | file | what |
 | --- | --- |
 | `src/nn_rag/corpus.py` | read .txt books, strip Gutenberg headers, chunk by paragraphs |
-| `src/nn_rag/finetune.py` | MLX training data and LoRA config |
+| `src/nn_rag/finetune.py` | MLX training data (token-measured chunks) and LoRA config |
+| `src/nn_rag/train.py` | `nn-rag train`: mlx_lm.lora plus peak-memory reports |
 | `src/nn_rag/search.py` | embeddings index, BM25, rank fusion |
 | `src/nn_rag/generate.py` | prompts, MLX and Ollama backends |
 | `src/nn_rag/evaluate.py` | question file, scoring, report |

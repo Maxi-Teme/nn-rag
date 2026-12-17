@@ -9,6 +9,7 @@ dependencies = [
     "numpy>=2",
     "pyyaml>=6",
     "sentence-transformers>=6",
+    "transformers>=5",
     # MLX only runs on Apple Silicon; everything else also works on Linux.
     "mlx-lm[train]>=0.32; sys_platform == 'darwin'",
 ]

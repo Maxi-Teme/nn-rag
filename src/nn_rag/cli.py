@@ -1,6 +1,7 @@
-"""Command line: nn-rag prepare | index | search | ask | eval."""
+"""Command line: nn-rag prepare | train | index | search | ask | eval."""
 
 import argparse
+import sys
 from pathlib import Path
 
 from . import evaluate, finetune
@@ -8,6 +9,13 @@ from .search import DEFAULT_EMBEDDER, Index
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["train"]:
+        # Everything after "train" goes to mlx_lm.lora unchanged.
+        from . import train
+
+        train.main(sys.argv[2:])
+        return
+
     p = argparse.ArgumentParser(prog="nn-rag", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -16,6 +24,12 @@ def main() -> None:
     s.add_argument("--out", type=Path, required=True, help="run folder")
     s.add_argument("--model", default=finetune.DEFAULT_MODEL)
     s.add_argument("--epochs", type=float, default=2.0)
+    s.add_argument("--max-tokens", type=int, default=finetune.MAX_TOKENS)
+
+    sub.add_parser(
+        "train",
+        help="LoRA training; takes mlx_lm.lora options, e.g. -c runs/maths/lora.yaml",
+    )
 
     s = sub.add_parser("index", help="chunk and embed a corpus for retrieval")
     s.add_argument("corpus", type=Path)
@@ -42,7 +56,9 @@ def main() -> None:
 
     args = p.parse_args()
     if args.command == "prepare":
-        finetune.prepare(args.corpus, args.out, args.model, args.epochs)
+        finetune.prepare(
+            args.corpus, args.out, args.model, args.epochs, args.max_tokens
+        )
     elif args.command == "index":
         from .search import SentenceEmbedder
 
