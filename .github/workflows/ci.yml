@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      # Only the light dependencies: tests use a toy embedder, so neither
+      # torch (sentence-transformers) nor MLX (macOS only) is needed.
+      - run: |
+          uv venv
+          uv pip install bm25s numpy pyyaml pytest ruff
+          uv pip install -e . --no-deps
+      - run: uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
+      - run: uv run --no-sync pytest

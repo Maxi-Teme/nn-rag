@@ -1,0 +1,14 @@
+# Corpora, indexes, adapters and models are private and large: never commit.
+/data/
+/runs/
+/fused_model/
+/adapters/
+*.safetensors
+*.gguf
+*.npy
+
+/.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/

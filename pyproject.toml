@@ -1,0 +1,33 @@
+[project]
+name = "nn-rag"
+version = "0.1.0"
+description = "A private book guide: LoRA fine-tune plus hybrid retrieval, on Apple Silicon"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "bm25s>=0.3",
+    "numpy>=2",
+    "pyyaml>=6",
+    "sentence-transformers>=6",
+    # MLX only runs on Apple Silicon; everything else also works on Linux.
+    "mlx-lm[train]>=0.32; sys_platform == 'darwin'",
+]
+
+[project.scripts]
+nn-rag = "nn_rag.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
