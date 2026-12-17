@@ -1,0 +1,22 @@
+# Questions for `nn-rag eval`, about the maths corpus from
+# scripts/download_maths_corpus.sh. Copy this file and write your own:
+# pick facts you know are in your books, and list short strings that a
+# correct answer must contain (case-insensitive).
+
+- question: In Flatland, what shape are the women?
+  expected: [line]
+
+- question: In Flatland, what shape is the narrator?
+  expected: [square]
+
+- question: In Flatland, what shape are the priests?
+  expected: [circle]
+
+- question: Which visitor from Spaceland shows the narrator the third dimension?
+  expected: [sphere]
+
+- question: According to Poincaré, are the axioms of geometry experimental facts or conventions?
+  expected: [convention]
+
+- question: Which Italian mathematician helped spread the Hindu-Arabic numerals in Europe with his Liber Abaci?
+  expected: [leonardo]
