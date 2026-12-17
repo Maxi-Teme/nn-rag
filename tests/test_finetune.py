@@ -29,6 +29,10 @@ def test_prepare_writes_mlx_data_and_config(corpus, tmp_path):
     assert config["iters"] == 2 * len(train)
     assert config["val_batches"] == 1
 
+    quick = yaml.safe_load((out / "lora-quick.yaml").read_text())
+    assert quick["iters"] == min(200, config["iters"])
+    assert quick["adapter_path"] == str(out / "adapters-quick")
+
 
 def test_training_chunks_fit_the_token_budget(tmp_path):
     # One long paragraph of "words" that cost 3 tokens each, like formulas.

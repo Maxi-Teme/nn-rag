@@ -7,7 +7,7 @@ real pretrained models and libraries to get answers that are actually good.
 
 It has two halves that you can use alone or together:
 
-1. **Fine-tune:** continue training an open model (Qwen3 by default) on
+1. **Fine-tune:** continue training an open model (a Qwen3-8B variant by default) on
    your raw books with LoRA, so the knowledge ends up in its weights.
 2. **Retrieve (RAG):** find the passages that answer a question and hand
    them to the model, so answers are correct and cite their source.
@@ -75,7 +75,7 @@ Any folder of `.txt` files works as a corpus, in subfolders too. Project
 Gutenberg licence headers are stripped automatically.
 
 Models download from Hugging Face on first use into
-`~/.cache/huggingface`: about 4.6 GB for Qwen3-8B-4bit and 130 MB for the
+`~/.cache/huggingface`: about 4.6 GB for the default 8B model and 130 MB for the
 embedder.
 
 ## 1. Fine-tune
@@ -84,9 +84,16 @@ embedder.
 uv run nn-rag prepare data/corpus/maths --out runs/maths
 ```
 
-This writes `runs/maths/data/{train,valid}.jsonl` and
-`runs/maths/lora.yaml`, the training config with the number of iterations
-for 2 epochs. Every value in it is a starting point, not a tuned one.
+This writes `runs/maths/data/{train,valid}.jsonl` and two training
+configs: `runs/maths/lora.yaml` with the iterations for 2 epochs, and
+`runs/maths/lora-quick.yaml`, the same with 200 iterations and its own
+adapter folder `runs/maths/adapters-quick`. Every value is a starting
+point, not a tuned one.
+
+The default model is `mlx-community/Josiefied-Qwen3-8B-abliterated-v1-4bit`:
+Qwen3-8B with its refusal behaviour removed and further fine-tuned, with
+the same tokenizer and chat template. Any mlx-lm model works with
+`--model`, e.g. the original `mlx-community/Qwen3-8B-4bit`.
 
 Each training example is at most 512 tokens (`--max-tokens`), counted with
 the model's own tokenizer, so nothing is truncated. Word counts are not
@@ -94,10 +101,12 @@ enough: in maths prose a word can cost 3 or more tokens. 5% of the
 examples are held out for validation. `prepare` prints the total number
 of training tokens.
 
-Do a short test run first to see speed and memory:
+Do the quick run first. It shows speed and memory, and gives an adapter
+to check `ask` and `eval` end to end before you spend hours:
 
 ```sh
-uv run nn-rag train -c runs/maths/lora.yaml --iters 40
+uv run nn-rag train -c runs/maths/lora-quick.yaml
+uv run nn-rag eval eval/questions.example.yaml --adapter runs/maths/adapters-quick
 ```
 
 `nn-rag train` is `mlx_lm.lora --train` and takes all of its options. It
@@ -121,7 +130,7 @@ Memory: if peak memory gets close to your Mac's RAM, lower `num_layers`
 in the config or `--max-tokens` in `prepare`, or use a smaller model such
 as `--model mlx-community/Qwen3-4B-4bit`. mlx-lm also supports newer
 models such as Qwen3.5 (e.g. `mlx-community/Qwen3.5-9B-MLX-4bit`). Check
-any model with a 40-iteration test run before committing hours to it.
+any model with the quick run before committing hours to it.
 
 Try it:
 
@@ -175,7 +184,7 @@ To move the fine-tune into Ollama, fuse the adapter into a full-precision
 copy of the model and import it:
 
 ```sh
-uv run mlx_lm.fuse --model mlx-community/Qwen3-8B-4bit \
+uv run mlx_lm.fuse --model mlx-community/Josiefied-Qwen3-8B-abliterated-v1-4bit \
     --adapter-path runs/maths/adapters --save-path runs/maths/fused --dequantize
 printf 'FROM ./runs/maths/fused\n' > runs/maths/Modelfile
 ollama create maths-guide -f runs/maths/Modelfile --quantize q4_K_M
