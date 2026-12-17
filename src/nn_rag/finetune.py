@@ -14,17 +14,45 @@ from pathlib import Path
 
 import yaml
 
-from .corpus import Chunk, chunk_corpus
+from .corpus import Chunk, Length, chunk_document, load_documents
 
-DEFAULT_MODEL = "mlx-community/Qwen3-8B-4bit"
+# Qwen3-8B with refusals removed ("abliterated") and further fine-tuned;
+# same architecture, tokenizer and chat template as Qwen3-8B.
+DEFAULT_MODEL = "mlx-community/Josiefied-Qwen3-8B-abliterated-v1-4bit"
 
-# About 400 English words is about 520 Qwen tokens, well below the
-# max_seq_length of 1024 set in the config below.
-TRAIN_WORDS = 400
+# Iterations of the quick config: enough to see the loss fall and to run
+# the whole pipeline end to end, a small fraction of a full run.
+QUICK_ITERS = 200
+BATCH_SIZE = 1
+
+# Tokens per training example, title and end-of-text token included.
+# Shorter sequences need less memory; 512 tokens is about 350 words of
+# plain prose and fewer of maths.
+MAX_TOKENS = 512
 
 
-def to_record(chunk: Chunk) -> dict:
-    return {"text": f"{chunk.title}\n\n{chunk.text}"}
+def record_text(chunk: Chunk) -> str:
+    return f"{chunk.title}\n\n{chunk.text}"
+
+
+def model_tokenizer(model: str) -> Length:
+    """Token counter of the model's own tokenizer (downloads only the
+    tokenizer files, a few MB)."""
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(model)
+    return lambda text: len(tok.encode(text, add_special_tokens=False))
+
+
+def training_chunks(corpus: Path, max_tokens: int, length: Length) -> list[Chunk]:
+    """Chunks whose full training record fits in `max_tokens` tokens."""
+    chunks = []
+    for doc in load_documents(corpus):
+        # The title prefix and the end-of-text token mlx-lm appends count
+        # too; 2 tokens of slack cover tokenization differences at joins.
+        budget = max_tokens - length(f"{doc.title}\n\n") - 1 - 2
+        chunks += chunk_document(doc, budget, length)
+    return chunks
 
 
 def prepare(
@@ -32,14 +60,20 @@ def prepare(
     out: Path,
     model: str = DEFAULT_MODEL,
     epochs: float = 2.0,
+    max_tokens: int = MAX_TOKENS,
+    length: Length | None = None,
     valid_fraction: float = 0.05,
     seed: int = 0,
 ) -> Path:
-    """Writes out/data/{train,valid}.jsonl and out/lora.yaml.
+    """Writes out/data/{train,valid}.jsonl, out/lora.yaml for the full run
+    and out/lora-quick.yaml for a short pipeline check.
 
-    Returns the path of the config, ready for `mlx_lm.lora -c <config>`.
+    Returns the path of the full config, for `nn-rag train -c <config>`.
+    `length` counts tokens; by default with the model's tokenizer.
     """
-    chunks = chunk_corpus(corpus, TRAIN_WORDS)
+    length = length or model_tokenizer(model)
+    chunks = training_chunks(corpus, max_tokens, length)
+    sizes = [length(record_text(c)) + 1 for c in chunks]
     random.Random(seed).shuffle(chunks)
     n_valid = max(1, int(len(chunks) * valid_fraction))
     valid, train = chunks[:n_valid], chunks[n_valid:]
@@ -51,33 +85,60 @@ def prepare(
     for name, part in (("train", train), ("valid", valid)):
         with open(data / f"{name}.jsonl", "w", encoding="utf-8") as f:
             for chunk in part:
-                f.write(json.dumps(to_record(chunk), ensure_ascii=False) + "\n")
+                record = {"text": record_text(chunk)}
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    config = lora_config(model, data, out / "adapters", len(train), epochs)
+    iters = max(1, math.ceil(epochs * len(train) / BATCH_SIZE))
+    config = lora_config(model, data, out / "adapters", iters, len(valid), max_tokens)
     config_path = out / "lora.yaml"
     config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+    quick = lora_config(
+        model,
+        data,
+        out / "adapters-quick",
+        min(QUICK_ITERS, iters),
+        len(valid),
+        max_tokens,
+    )
+    quick_path = out / "lora-quick.yaml"
+    quick_path.write_text(yaml.safe_dump(quick, sort_keys=False))
 
-    words = sum(len(c.text.split()) for c in chunks)
-    print(f"{len(train)} train and {len(valid)} valid chunks, {words:,} words")
-    print(f"{config['iters']} iterations = {epochs} epochs")
-    print(f"wrote {data}/ and {config_path}")
+    over = sum(n > max_tokens for n in sizes)
+    print(
+        f"{len(train)} train and {len(valid)} valid chunks, {sum(sizes):,} tokens, "
+        f"longest {max(sizes)} tokens ({over} over {max_tokens})"
+    )
+    train_tokens = epochs * sum(sizes) * len(train) / len(chunks)
+    print(
+        f"{config['iters']} iterations = {epochs} epochs = {train_tokens:,.0f} "
+        "training tokens; divide by the tok/s of a test run for the time"
+    )
+    print(
+        f"wrote {data}/, {config_path} and {quick_path} ({quick['iters']} iterations)"
+    )
     return config_path
 
 
 def lora_config(
-    model: str, data: Path, adapters: Path, n_train: int, epochs: float
+    model: str,
+    data: Path,
+    adapters: Path,
+    iters: int,
+    n_valid: int,
+    max_tokens: int,
 ) -> dict:
     """An mlx_lm.lora config. Starting points, not tuned values.
 
-    Memory: an 8B 4-bit model with these settings needs roughly 10-14 GB of
-    unified memory. On a 16 GB Mac use a 4B model or fewer layers.
+    Memory: `nn-rag train` prints the peak; lower `num_layers` or
+    `max_tokens` (in `prepare`) if it is too close to your Mac's RAM.
     """
-    batch_size = 1
     grad_accumulation = 8  # effective batch of 8 chunks, about 4k tokens
-    iters = max(1, math.ceil(epochs * n_train / batch_size))
     # The learning-rate schedule counts optimizer updates, not batches.
     updates = max(1, iters // grad_accumulation)
     lr = 5e-5
+    # About 10 validation passes per run, each on at most 25 chunks: enough
+    # to see the trend, cheap enough not to slow training down.
+    eval_every = max(min(50, iters), iters // 10)
     return {
         "model": model,
         "train": True,
@@ -88,7 +149,7 @@ def lora_config(
         # capacity to store facts, more memory.
         "num_layers": 16,
         "lora_parameters": {"rank": 16, "scale": 20.0, "dropout": 0.05},
-        "batch_size": batch_size,
+        "batch_size": BATCH_SIZE,
         "grad_accumulation_steps": grad_accumulation,
         "iters": iters,
         "learning_rate": lr,
@@ -97,11 +158,11 @@ def lora_config(
             "arguments": [lr, updates, lr / 10],
             "warmup": min(50, updates // 10),
         },
-        "max_seq_length": 1024,
+        "max_seq_length": max_tokens,
         "grad_checkpoint": True,
         "steps_per_report": 20,
-        "steps_per_eval": 200,
-        "val_batches": 50,
-        "save_every": 200,
+        "steps_per_eval": eval_every,
+        "val_batches": min(25, n_valid),
+        "save_every": eval_every,
         "seed": 0,
     }
