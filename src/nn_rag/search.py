@@ -28,6 +28,7 @@ DEFAULT_EMBEDDER = "BAAI/bge-small-en-v1.5"
 # passages). Other models want "" or their own prefix.
 BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 INDEX_WORDS = 200
+EMBED_BLOCK = 20_000
 RRF_K = 60
 
 
@@ -75,42 +76,71 @@ class Hit:
 
 
 class Index:
-    """Chunks plus their embeddings, saved as chunks.jsonl, embeddings.npy
-    and meta.json in one folder. BM25 is rebuilt on load (seconds)."""
+    """A folder with every chunk and two ways to search them.
 
-    def __init__(self, chunks: list[Chunk], embeddings: np.ndarray, embedder: str):
-        assert len(chunks) == len(embeddings)
-        self.chunks = chunks
-        self.embeddings = embeddings
-        self.embedder = embedder
-        self.bm25 = bm25s.BM25()
-        self.bm25.index(_tokenize([c.text for c in chunks]), show_progress=False)
+    - chunks.jsonl, offsets.npy: the chunks, one JSON line each, and the
+      byte offset of every line, so a hit is read from disk without
+      loading the whole corpus (hundreds of MB for a large one).
+    - embeddings.npy: one vector per chunk, memory-mapped on load.
+    - bm25/: the BM25 index (bm25s), also memory-mapped.
+    - meta.json: which embedder made the vectors.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.offsets = np.load(path / "offsets.npy")
+        self.embeddings = np.load(path / "embeddings.npy", mmap_mode="r")
+        self.embedder = json.loads((path / "meta.json").read_text())["embedder"]
+        self.bm25 = bm25s.BM25.load(path / "bm25", mmap=True)
+        self._file = open(path / "chunks.jsonl", "rb")  # noqa: SIM115
+
+    def __len__(self) -> int:
+        return len(self.offsets)
+
+    def chunk(self, i: int) -> Chunk:
+        self._file.seek(int(self.offsets[i]))
+        return Chunk(**json.loads(self._file.readline()))
 
     @classmethod
-    def build(cls, corpus: Path, embedder: Embedder) -> "Index":
-        chunks = chunk_corpus(corpus, INDEX_WORDS)
-        print(f"embedding {len(chunks)} chunks with {embedder.name}")
-        embeddings = embedder.encode([c.text for c in chunks], query=False)
-        return cls(chunks, embeddings, embedder.name)
+    def build(cls, corpus: Path, embedder: Embedder, out: Path) -> "Index":
+        """Chunks, embeds and indexes `corpus` into the folder `out`.
 
-    def save(self, out: Path) -> None:
+        All chunk texts are held in memory while building (about 3x the
+        corpus size); searching later needs only a fraction of that.
+        """
         out.mkdir(parents=True, exist_ok=True)
-        with open(out / "chunks.jsonl", "w", encoding="utf-8") as f:
-            for c in self.chunks:
-                f.write(json.dumps(asdict(c), ensure_ascii=False) + "\n")
-        np.save(out / "embeddings.npy", self.embeddings)
-        (out / "meta.json").write_text(json.dumps({"embedder": self.embedder}))
-
-    @classmethod
-    def load(cls, path: Path) -> "Index":
-        with open(path / "chunks.jsonl", encoding="utf-8") as f:
-            chunks = [Chunk(**json.loads(line)) for line in f]
-        embeddings = np.load(path / "embeddings.npy")
-        meta = json.loads((path / "meta.json").read_text())
-        return cls(chunks, embeddings, meta["embedder"])
+        texts, offsets = [], []
+        with open(out / "chunks.jsonl", "wb") as f:
+            for c in chunk_corpus(corpus, INDEX_WORDS):
+                offsets.append(f.tell())
+                f.write((json.dumps(asdict(c), ensure_ascii=False) + "\n").encode())
+                texts.append(c.text)
+        if not texts:
+            raise SystemExit(f"no text found in {corpus}")
+        np.save(out / "offsets.npy", np.array(offsets, dtype=np.int64))
+        print(f"{len(texts):,} chunks; BM25 index")
+        bm25 = bm25s.BM25()
+        bm25.index(_tokenize_ids(texts), show_progress=False)
+        bm25.save(out / "bm25")
+        print(f"embedding {len(texts):,} chunks with {embedder.name}")
+        vectors = np.lib.format.open_memmap(
+            out / "embeddings.npy",
+            mode="w+",
+            dtype=np.float32,
+            shape=(len(texts), embedder.encode(["x"], query=False).shape[1]),
+        )
+        # Blocks, so progress is visible and memory stays flat.
+        for start in range(0, len(texts), EMBED_BLOCK):
+            block = texts[start : start + EMBED_BLOCK]
+            vectors[start : start + len(block)] = embedder.encode(block, query=False)
+            print(f"  {start + len(block):,}/{len(texts):,}", flush=True)
+        vectors.flush()
+        del vectors
+        (out / "meta.json").write_text(json.dumps({"embedder": embedder.name}))
+        return cls(out)
 
     def search_bm25(self, query: str, k: int) -> list[tuple[int, float]]:
-        k = min(k, len(self.chunks))
+        k = min(k, len(self))
         ids, scores = self.bm25.retrieve(_tokenize([query]), k=k, show_progress=False)
         return [
             (int(i), float(s)) for i, s in zip(ids[0], scores[0], strict=True) if s > 0
@@ -118,9 +148,11 @@ class Index:
 
     def search_dense(self, query_vec: np.ndarray, k: int) -> list[tuple[int, float]]:
         # Vectors are normalised, so the dot product is the cosine similarity.
-        # A brute-force scan of 10k x 384 floats takes about a millisecond.
+        # A brute-force scan of 1M x 384 floats takes well under a second.
         scores = self.embeddings @ query_vec
-        top = np.argsort(-scores)[:k]
+        k = min(k, len(scores))
+        top = np.argpartition(-scores, k - 1)[:k]
+        top = top[np.argsort(-scores[top])]
         return [(int(i), float(scores[i])) for i in top]
 
     def search(
@@ -136,7 +168,7 @@ class Index:
                 )
             dense = self.search_dense(embedder.encode([query], query=True)[0], pool)
         return [
-            Hit(self.chunks[i], score, ranks[0], ranks[1])
+            Hit(self.chunk(i), score, ranks[0], ranks[1])
             for i, score, ranks in fuse(bm25, dense)[:k]
         ]
 
@@ -159,3 +191,8 @@ def _tokenize(texts: list[str]) -> list[list[str]]:
     return bm25s.tokenize(
         texts, stopwords="english", return_ids=False, show_progress=False
     )
+
+
+def _tokenize_ids(texts: list[str]):
+    # Word ids plus one vocabulary: far less memory than lists of strings.
+    return bm25s.tokenize(texts, stopwords="english", show_progress=True)

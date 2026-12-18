@@ -71,8 +71,12 @@ uv sync
 sh scripts/download_maths_corpus.sh      # 7 public-domain maths books, 4 MB
 ```
 
-Any folder of `.txt` files works as a corpus, in subfolders too. Project
-Gutenberg licence headers are stripped automatically.
+Any folder of `.txt` files works as a corpus, in subfolders too. A file is
+either one book (Project Gutenberg licence headers are stripped) or many
+documents separated by a line `<|endoftext|>`, the format of
+[nn](https://github.com/Maxi-Teme/nn)'s `build_corpus`. Such a document is
+titled by its first line, e.g. the Wikipedia article name. Files are read
+one document at a time, so corpora of several GB work.
 
 Models download from Hugging Face on first use into
 `~/.cache/huggingface`: about 4.6 GB for the default 8B model and 130 MB for the
@@ -159,6 +163,43 @@ uv run nn-rag ask "What shape are the priests in Flatland?" \
 
 The answer cites passages as `[1]`, `[2]`, and the list below it maps
 them to book and line.
+
+## Large corpora: the electronics run
+
+nn's `build_corpus` example writes an electronics and physics corpus to
+`data/corpus/electronics/` in the nn repo (Wikipedia, Electronics
+StackExchange, FineWeb-Edu, textbooks, manuals; about 234M tokens).
+
+**Fine-tune on a sample.** Training runs at about 160 tokens per second,
+roughly 0.6M tokens per hour, so all 234M tokens would take over two
+weeks. `--sample-tokens` draws random whole documents up to a budget;
+3.5M tokens is about 6 hours. With fresh data on every step, one epoch is
+enough.
+
+**Index everything.** Retrieval has no such limit: about 1M passages,
+embedded in roughly 1.5 hours. The index keeps passages on disk and reads
+only the hits, so `ask` starts in seconds. It takes about 3 GB of disk.
+
+Overnight, from the nn-rag folder with nn next to it (`caffeinate` keeps
+the Mac awake):
+
+```sh
+corpus=../nn/data/corpus/electronics
+run=runs/electronics
+uv run nn-rag prepare $corpus --out $run --epochs 1 --sample-tokens 3500000
+uv run nn-rag train -c $run/lora-quick.yaml      # 10 min: check memory and loss
+caffeinate -i sh -c "
+  uv run nn-rag train -c $run/lora.yaml &&
+  uv run nn-rag index $corpus --out $run/index &&
+  uv run nn-rag eval eval/electronics.yaml --adapter $run/adapters \
+      --index $run/index --report $run/eval.md
+" 2>&1 | tee $run/overnight.log
+```
+
+`eval/electronics.yaml` has 21 household and electronics questions, most
+needing a calculation or two facts combined (LED resistor, breaker
+current, RCD, flyback diode, MOSFET gate threshold). In the morning, read
+`runs/electronics/eval.md`.
 
 ## 3. Evaluate
 

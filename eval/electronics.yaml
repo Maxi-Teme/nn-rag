@@ -1,0 +1,74 @@
+# Hard questions for the electronics corpus built by nn's build_corpus
+# (Wikipedia, Electronics StackExchange, FineWeb-Edu, textbooks, manuals).
+# Mains values are European: 230 V, 50 Hz.
+#
+# Most need a calculation or combining two facts, so neither keyword search
+# nor a fluent model gets them for free. An entry that is a list passes if
+# any of its strings is in the answer. Check runs/.../eval.md by hand too:
+# a correct answer can miss the expected wording.
+
+# Calculations
+- question: Which resistor do I need to run a red LED (2 V forward voltage, 20 mA) from a 5 V supply?
+  expected: [150]
+
+- question: A 2 kW kettle and a 2 kW heater run on the same 230 V circuit protected by a 16 A breaker. What current flows, and will the breaker trip?
+  expected: ["17", [trip, overload, exceed]]
+
+- question: How much current does a 60 W incandescent bulb draw from 230 V mains?
+  expected: [["0.26", "0,26", "260 m"]]
+
+- question: Three identical bulbs are connected in series across 230 V. What voltage is across each bulb?
+  expected: [["76", "77"]]
+
+- question: How much power does a 10 ohm resistor dissipate when 2 A flows through it?
+  expected: [["40 W", "40W", "40 watt"]]
+
+- question: What is the combined resistance of two 100 ohm resistors in parallel?
+  expected: ["50"]
+
+- question: What is the time constant of an RC circuit with a 10 kilohm resistor and a 100 microfarad capacitor?
+  expected: [["1 s", "1 second", "one second", "1.0 s"]]
+
+- question: A 2 kW heater runs for 3 hours and electricity costs 0.30 euro per kWh. What does that cost?
+  expected: [["1.8", "1,8"]]
+
+- question: A phone charger delivers 5 V at 2 A. How much power is that, and how much current does it draw from 230 V mains if it is 80% efficient?
+  expected: [["10 W", "10W", "10 watt"], ["0.05", "0,05", "54 m", "50 m"]]
+
+# Household wiring and safety
+- question: What does an RCD (residual current device) compare to detect a fault, and why does that protect a person touching a live wire?
+  expected: [[live, line, phase], neutral]
+
+- question: What is the purpose of the earth (ground) wire in a metal-cased appliance?
+  expected: [[trip, blow, fuse, breaker, rcd]]
+
+- question: What is the difference between a fuse and a circuit breaker after they have interrupted a fault?
+  expected: [[reset, resettable, replace]]
+
+- question: Why can a light switch wired into the neutral instead of the live conductor be dangerous even when the lamp is off?
+  expected: [[live, energized, energised]]
+
+- question: Why do some LED bulbs flicker or buzz on an old leading-edge dimmer?
+  expected: [[dimmable, driver, minimum load, trailing]]
+
+- question: Why is old aluminium house wiring considered a fire risk at the connections?
+  expected: [[oxid, expansion, expand, creep, loose]]
+
+# Components and circuits
+- question: Why must an LED never be connected directly to a voltage source without a series resistor or current regulator?
+  expected: [current, [limit, runaway, exponential]]
+
+- question: What can happen if an electrolytic capacitor is connected with reversed polarity?
+  expected: [[explode, bulge, vent, burst, leak, fail]]
+
+- question: Why is a diode placed across a relay coil driven by a transistor?
+  expected: [[spike, back emf, back-emf, inductive, flyback, kickback]]
+
+- question: Why might a standard power MOSFET not switch fully on when its gate is driven directly from a 3.3 V microcontroller pin?
+  expected: [[threshold, logic-level, logic level, rds]]
+
+- question: Why does a transformer not work on direct current?
+  expected: [[changing, varying, alternating], [flux, magnetic, induc]]
+
+- question: Why is electricity transmitted over long distances at very high voltage?
+  expected: [[loss, losses], current]

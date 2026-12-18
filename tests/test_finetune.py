@@ -44,3 +44,17 @@ def test_training_chunks_fit_the_token_budget(tmp_path):
         assert 3 * len(record_text(c).split()) + 1 <= 64
     # Nothing lost, nothing duplicated.
     assert " ".join(c.text for c in chunks) == text
+
+
+def test_sampling_stays_near_the_budget(tmp_path):
+    docs = [f"Doc {i}\n\n" + " ".join(["word"] * 50) for i in range(400)]
+    (tmp_path / "train.txt").write_text("\n<|endoftext|>\n".join(docs))
+    out = tmp_path / "run"
+    prepare(tmp_path, out, model="m", epochs=1, sample_tokens=2000, length=char_length)
+    lines = []
+    for name in ("train", "valid"):
+        lines += (out / "data" / f"{name}.jsonl").read_text().splitlines()
+    total = sum(len(json.loads(line)["text"]) + 1 for line in lines)
+    assert 1500 < total <= 2000
+    # A document's first chunk is not prefixed with its title twice.
+    assert not json.loads(lines[0])["text"].startswith("Doc 1\n\nDoc")

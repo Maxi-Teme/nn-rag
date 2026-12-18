@@ -13,10 +13,10 @@ def test_fuse_rewards_agreement():
 
 
 def test_index_roundtrip_and_hybrid_search(corpus, embedder, tmp_path):
-    index = Index.build(corpus, embedder)
-    index.save(tmp_path / "index")
-    loaded = Index.load(tmp_path / "index")
-    assert len(loaded.chunks) == len(index.chunks)
+    Index.build(corpus, embedder, tmp_path / "index")
+    loaded = Index(tmp_path / "index")
+    assert len(loaded) == 2
+    assert loaded.chunk(1).source == "sub/numbers.txt"
 
     hits = loaded.search("Who wrote the Liber Abaci?", embedder, k=2)
     assert hits[0].chunk.source == "sub/numbers.txt"
@@ -26,8 +26,8 @@ def test_index_roundtrip_and_hybrid_search(corpus, embedder, tmp_path):
     assert "Priests are Circles" in bm25_only[0].chunk.text
 
 
-def test_rejects_other_embedder(corpus, embedder):
-    index = Index.build(corpus, embedder)
+def test_rejects_other_embedder(corpus, embedder, tmp_path):
+    index = Index.build(corpus, embedder, tmp_path / "index")
     embedder.name = "other"
     with pytest.raises(SystemExit):
         index.search("zero", embedder)

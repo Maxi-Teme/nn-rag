@@ -1,4 +1,9 @@
-"""Reading a folder of .txt books and cutting them into chunks.
+"""Reading a folder of .txt files and cutting them into chunks.
+
+A .txt file is either one book, or many documents separated by a line
+`<|endoftext|>` (the format of nn's build_corpus: Wikipedia articles,
+StackExchange threads, manuals). Files are streamed document by document,
+so a corpus of several GB never has to fit in memory at once.
 
 Both halves of the project use the same chunks, at different sizes: the
 fine-tune wants long chunks (about 500 tokens) so the model sees context,
@@ -6,7 +11,7 @@ retrieval wants short ones (about 200 words) so a hit points at one idea.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -15,6 +20,8 @@ from pathlib import Path
 _GUTENBERG_START = re.compile(r"^\*\*\* ?START OF (THE|THIS) PROJECT GUTENBERG")
 _GUTENBERG_END = re.compile(r"^\*\*\* ?END OF (THE|THIS) PROJECT GUTENBERG")
 _TITLE = re.compile(r"^Title:\s*(.+)$")
+END_OF_TEXT = "<|endoftext|>"
+MAX_TITLE = 100
 
 
 @dataclass
@@ -43,19 +50,71 @@ class Chunk:
         return f"{self.source}:{self.line}"
 
 
-def load_documents(root: Path) -> list[Document]:
-    """Reads every .txt file under `root` (or `root` itself if it is a file)."""
+def corpus_files(root: Path) -> list[tuple[Path, str]]:
+    """Every .txt file under `root` (or `root` itself), with its name
+    relative to the corpus folder."""
     paths = [root] if root.is_file() else sorted(root.rglob("*.txt"))
     if not paths:
         raise SystemExit(f"no .txt files found in {root}")
     base = root.parent if root.is_file() else root
-    return [read_document(p, p.relative_to(base).as_posix()) for p in paths]
+    return [(p, p.relative_to(base).as_posix()) for p in paths]
 
 
-def read_document(path: Path, name: str) -> Document:
+def iter_documents(
+    root: Path, keep: Callable[[], bool] | None = None
+) -> Iterator[Document]:
+    """Yields the documents of every file, one at a time.
+
+    `keep` is asked once per document of a multi-document file, before its
+    lines are collected; documents it rejects are skipped cheaply. Used to
+    sample a corpus too large to train on in full.
+    """
+    for path, name in corpus_files(root):
+        yield from read_documents(path, name, keep)
+
+
+def load_documents(root: Path) -> list[Document]:
+    return list(iter_documents(root))
+
+
+def read_documents(
+    path: Path, name: str, keep: Callable[[], bool] | None = None
+) -> Iterator[Document]:
+    lines: list[str] = []
+    first = 1  # file line number of lines[0]
+    multi = False
+    take = keep() if keep else True
     # Gutenberg's "-8.txt" files are Latin-1; replacing bad bytes keeps
     # loading robust for any odd file.
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for number, line in enumerate(f, start=1):
+            line = line.rstrip("\n")
+            if line == END_OF_TEXT:
+                multi = True
+                if take and any(s.strip() for s in lines):
+                    yield _part(name, lines, first)
+                lines, first = [], number + 1
+                take = keep() if keep else True
+            elif take:
+                lines.append(line)
+    if multi:
+        if take and any(s.strip() for s in lines):
+            yield _part(name, lines, first)
+    elif take:
+        yield _book(name, lines)
+
+
+def _part(name: str, lines: list[str], first: int) -> Document:
+    """One document of a multi-document file, titled by its first line."""
+    skip = next(i for i, s in enumerate(lines) if s.strip())
+    title = lines[skip].strip()
+    if len(title) > MAX_TITLE:
+        title = title[: MAX_TITLE - 3].rsplit(" ", 1)[0] + "..."
+    return Document(name, title, lines[skip:], first + skip)
+
+
+def _book(name: str, lines: list[str]) -> Document:
+    """A whole file as one book, without any Gutenberg header or footer."""
     title = Path(name).stem.replace("-", " ").replace("_", " ")
     start, end = 0, len(lines)
     for i, line in enumerate(lines):
@@ -111,8 +170,10 @@ def chunk_document(
     chunks: list[Chunk] = []
     text, start = "", 0
     for para in paragraphs(doc):
-        for piece in split_to_fit(para.text, max_len, length):
-            joined = f"{text} {piece}" if text else piece
+        for n, piece in enumerate(split_to_fit(para.text, max_len, length)):
+            # Paragraph breaks are kept: they help the reader and the model.
+            sep = " " if n else "\n\n"
+            joined = f"{text}{sep}{piece}" if text else piece
             if text and length(joined) > max_len:
                 chunks.append(Chunk(doc.name, doc.title, start, text))
                 joined = piece
@@ -148,5 +209,6 @@ def split_to_fit(text: str, max_len: int, length: Length) -> list[str]:
     return [p for s in sentences for p in split_to_fit(s, max_len, length)]
 
 
-def chunk_corpus(root: Path, max_words: int) -> list[Chunk]:
-    return [c for doc in load_documents(root) for c in chunk_document(doc, max_words)]
+def chunk_corpus(root: Path, max_words: int) -> Iterator[Chunk]:
+    for doc in iter_documents(root):
+        yield from chunk_document(doc, max_words)

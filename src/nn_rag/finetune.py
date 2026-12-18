@@ -1,10 +1,16 @@
-"""Turning raw books into an MLX-LM LoRA training run.
+"""Turning raw text into an MLX-LM LoRA training run.
 
 The training data is plain continued pretraining: every line of
 train.jsonl is {"text": "<book title>\\n\\n<passage>"} and the model learns
 to predict the next token, exactly like its original pretraining. No
 questions, no labels. The title prefix ties each passage to its book, so
 the model can later say where something comes from.
+
+A corpus too large to train on in full (training runs at roughly 160
+tokens per second on an M-series Mac, so about 0.6M tokens per hour) is
+sampled: whole documents are drawn at random until `sample_tokens` is
+reached. A different random sample per run is as good as any other; more
+of the corpus only helps if you can afford the hours.
 """
 
 import json
@@ -14,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from .corpus import Chunk, Length, chunk_document, load_documents
+from .corpus import Chunk, Length, chunk_document, corpus_files, iter_documents
 
 # Qwen3-8B with refusals removed ("abliterated") and further fine-tuned;
 # same architecture, tokenizer and chat template as Qwen3-8B.
@@ -30,8 +36,15 @@ BATCH_SIZE = 1
 # plain prose and fewer of maths.
 MAX_TOKENS = 512
 
+# Rough bytes per token of English text for Qwen's tokenizer, only used to
+# pick the sampling rate before anything is tokenized.
+BYTES_PER_TOKEN = 4.0
+
 
 def record_text(chunk: Chunk) -> str:
+    # A document's first chunk already starts with its title line.
+    if chunk.text.startswith(chunk.title.removesuffix("...")):
+        return chunk.text
     return f"{chunk.title}\n\n{chunk.text}"
 
 
@@ -44,15 +57,45 @@ def model_tokenizer(model: str) -> Length:
     return lambda text: len(tok.encode(text, add_special_tokens=False))
 
 
-def training_chunks(corpus: Path, max_tokens: int, length: Length) -> list[Chunk]:
-    """Chunks whose full training record fits in `max_tokens` tokens."""
+def training_chunks(
+    corpus: Path,
+    max_tokens: int,
+    length: Length,
+    sample_tokens: int | None = None,
+    seed: int = 0,
+) -> list[Chunk]:
+    """Chunks whose full training record fits in `max_tokens` tokens.
+
+    With `sample_tokens`, only a random sample of documents of about that
+    many tokens (whole corpus if it is smaller).
+    """
+    rng = random.Random(seed)
+    keep = None
+    if sample_tokens:
+        total = sum(p.stat().st_size for p, _ in corpus_files(corpus))
+        # Draw 20% more than needed, so the sample is still random after
+        # trimming it to the budget.
+        rate = min(1.0, 1.2 * sample_tokens * BYTES_PER_TOKEN / total)
+        if rate < 1.0:
+            print(f"sampling {rate:.2%} of the documents")
+            keep = lambda: rng.random() < rate  # noqa: E731
     chunks = []
-    for doc in load_documents(corpus):
+    for doc in iter_documents(corpus, keep):
         # The title prefix and the end-of-text token mlx-lm appends count
         # too; 2 tokens of slack cover tokenization differences at joins.
         budget = max_tokens - length(f"{doc.title}\n\n") - 1 - 2
         chunks += chunk_document(doc, budget, length)
     return chunks
+
+
+def trim(chunks: list[Chunk], sizes: list[int], budget: int) -> int:
+    """How many of the (shuffled) chunks fit in `budget` tokens."""
+    total = 0
+    for n, size in enumerate(sizes):
+        total += size
+        if total > budget:
+            return max(1, n)
+    return len(chunks)
 
 
 def prepare(
@@ -61,6 +104,7 @@ def prepare(
     model: str = DEFAULT_MODEL,
     epochs: float = 2.0,
     max_tokens: int = MAX_TOKENS,
+    sample_tokens: int | None = None,
     length: Length | None = None,
     valid_fraction: float = 0.05,
     seed: int = 0,
@@ -72,9 +116,12 @@ def prepare(
     `length` counts tokens; by default with the model's tokenizer.
     """
     length = length or model_tokenizer(model)
-    chunks = training_chunks(corpus, max_tokens, length)
-    sizes = [length(record_text(c)) + 1 for c in chunks]
+    chunks = training_chunks(corpus, max_tokens, length, sample_tokens, seed)
     random.Random(seed).shuffle(chunks)
+    sizes = [length(record_text(c)) + 1 for c in chunks]
+    if sample_tokens:
+        n = trim(chunks, sizes, sample_tokens)
+        chunks, sizes = chunks[:n], sizes[:n]
     n_valid = max(1, int(len(chunks) * valid_fraction))
     valid, train = chunks[:n_valid], chunks[n_valid:]
     if not train:

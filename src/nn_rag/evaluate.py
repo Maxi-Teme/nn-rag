@@ -6,9 +6,14 @@ your books:
     - question: What shape are the women in Flatland?
       expected: [line]
 
-An answer passes when it contains every `expected` string (case-
-insensitive). That is crude, so the report also keeps every answer for you
-to read.
+An answer passes when it contains every `expected` entry (case-
+insensitive). An entry that is a list passes if any of its strings is in
+the answer, for wording that varies:
+
+    - question: What does an RCD compare to detect a fault?
+      expected: [[live, line, phase], neutral]
+
+That is crude, so the report also keeps every answer for you to read.
 """
 
 from collections.abc import Callable
@@ -24,7 +29,7 @@ from .search import Embedder, Index
 @dataclass
 class Question:
     question: str
-    expected: list[str]
+    expected: list[list[str]]  # all entries must match; any string of one
 
 
 @dataclass
@@ -35,12 +40,25 @@ class Model:
 
 def load_questions(path: Path) -> list[Question]:
     raw = yaml.safe_load(path.read_text())
-    return [Question(q["question"], [str(e) for e in q["expected"]]) for q in raw]
+    return [
+        Question(
+            q["question"],
+            [
+                [str(a) for a in e] if isinstance(e, list) else [str(e)]
+                for e in q["expected"]
+            ],
+        )
+        for q in raw
+    ]
 
 
-def passes(text: str, expected: list[str]) -> bool:
+def passes(text: str, expected: list[list[str]]) -> bool:
     text = text.lower()
-    return all(e.lower() in text for e in expected)
+    return all(any(a.lower() in text for a in e) for e in expected)
+
+
+def describe(expected: list[list[str]]) -> str:
+    return ", ".join(" or ".join(e) for e in expected)
 
 
 def run(
@@ -76,7 +94,7 @@ def run(
         n = sum(passes(a, q.expected) for a, q in zip(answers, questions, strict=True))
         lines.append(f"| {name} | {n}/{len(questions)} |")
     for qi, q in enumerate(questions):
-        lines += ["", f"## {q.question}", "", f"Expected: {', '.join(q.expected)}"]
+        lines += ["", f"## {q.question}", "", f"Expected: {describe(q.expected)}"]
         if hits is not None:
             sources = ", ".join(h.chunk.citation for h in hits[qi])
             lines.append(f"Retrieved: {sources}")

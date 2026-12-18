@@ -25,6 +25,11 @@ def main() -> None:
     s.add_argument("--model", default=finetune.DEFAULT_MODEL)
     s.add_argument("--epochs", type=float, default=2.0)
     s.add_argument("--max-tokens", type=int, default=finetune.MAX_TOKENS)
+    s.add_argument(
+        "--sample-tokens",
+        type=int,
+        help="train on a random sample of documents of about this many tokens",
+    )
 
     sub.add_parser(
         "train",
@@ -57,15 +62,20 @@ def main() -> None:
     args = p.parse_args()
     if args.command == "prepare":
         finetune.prepare(
-            args.corpus, args.out, args.model, args.epochs, args.max_tokens
+            args.corpus,
+            args.out,
+            args.model,
+            args.epochs,
+            args.max_tokens,
+            args.sample_tokens,
         )
     elif args.command == "index":
         from .search import SentenceEmbedder
 
-        Index.build(args.corpus, SentenceEmbedder(args.embedder)).save(args.out)
+        Index.build(args.corpus, SentenceEmbedder(args.embedder), args.out)
         print(f"wrote {args.out}")
     elif args.command == "search":
-        index = Index.load(args.index)
+        index = Index(args.index)
         for n, h in enumerate(_search(index, args.query, args), start=1):
             ranks = f"bm25 #{h.bm25_rank or '-'}, dense #{h.dense_rank or '-'}"
             print(f"[{n}] {h.chunk.citation} ({ranks})")
@@ -115,7 +125,7 @@ def _ask(args) -> None:
 
     hits = None
     if args.index:
-        hits = _search(Index.load(args.index), args.question, args)
+        hits = _search(Index(args.index), args.question, args)
     print(answer(_generator(args, args.adapter), args.question, hits))
     for n, h in enumerate(hits or [], start=1):
         print(f"  [{n}] {h.chunk.title}, {h.chunk.citation}")
@@ -123,7 +133,7 @@ def _ask(args) -> None:
 
 def _eval(args) -> None:
     questions = evaluate.load_questions(args.questions)
-    index = Index.load(args.index) if args.index else None
+    index = Index(args.index) if args.index else None
     embedder = _embedder(index, False) if index else None
 
     models = [("base", None)]
