@@ -16,6 +16,7 @@ the answer, for wording that varies:
 That is crude, so the report also keeps every answer for you to read.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,9 +53,32 @@ def load_questions(path: Path) -> list[Question]:
     ]
 
 
+# Models write numbers with units in many ways: "40 W", "40W", "40\\,W",
+# "$40\\ \\text{W}$", "**40 W**", "40 W" with a thin space. Normalising
+# removes LaTeX and markdown wrapping, and matching ignores all spaces.
+_LATEX_WRAP = re.compile(r"\\(?:text|mathrm|mathbf|boxed|operatorname)\{([^{}]*)\}")
+_LATEX_SPACE = re.compile(r"\\[,;:! ]|\\quad|~")
+
+
+def normalise(text: str) -> str:
+    text = _LATEX_WRAP.sub(r"\1", _LATEX_WRAP.sub(r"\1", text))
+    text = _LATEX_SPACE.sub(" ", text)
+    text = text.replace("\\Omega", "ohm").replace("Ω", "ohm").replace("\\times", "x")
+    text = re.sub(r"[*$`_]", "", text)
+    return re.sub(r"\s+", "", text).lower()  # \s covers no-break and thin spaces
+
+
+def contains(text: str, needle: str) -> bool:
+    """Substring match, but a number must not continue another number:
+    "1s" is not found in "0.1s" or "21s"."""
+    if not needle[:1].isdigit():
+        return needle in text
+    return re.search(r"(?<![\d.,])" + re.escape(needle), text) is not None
+
+
 def passes(text: str, expected: list[list[str]]) -> bool:
-    text = text.lower()
-    return all(any(a.lower() in text for a in e) for e in expected)
+    text = normalise(text)
+    return all(any(contains(text, normalise(a)) for a in e) for e in expected)
 
 
 def describe(expected: list[list[str]]) -> str:
@@ -96,8 +120,9 @@ def run(
     for qi, q in enumerate(questions):
         lines += ["", f"## {q.question}", "", f"Expected: {describe(q.expected)}"]
         if hits is not None:
-            sources = ", ".join(h.chunk.citation for h in hits[qi])
-            lines.append(f"Retrieved: {sources}")
+            lines += ["", "Retrieved:"] + [
+                f"- {h.chunk.citation} {h.chunk.title}" for h in hits[qi]
+            ]
         for name, answers in results.items():
             mark = "pass" if passes(answers[qi], q.expected) else "FAIL"
             lines += ["", f"**{name}** ({mark}): {answers[qi]}"]

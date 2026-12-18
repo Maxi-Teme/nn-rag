@@ -15,14 +15,20 @@ from typing import Protocol
 from .search import Hit
 
 SYSTEM = (
-    "You are a guide to a private library of books. Answer in at most "
-    "three sentences. If you are not sure, say so instead of guessing."
+    "You are a knowledgeable guide. Answer in at most three sentences. "
+    "For a calculation, show the formula and the result with its unit. "
+    "If you are not sure, say so instead of guessing."
 )
+# The passages are reference material, not a cage: an earlier prompt said
+# "use only the passages", and the model then refused questions whose
+# answer needs a calculation or general knowledge the passages lack.
 SYSTEM_RAG = (
-    "You are a guide to a private library of books. Answer the question "
-    "using only the numbered passages. Answer in at most three sentences "
-    "and cite the passages you used like [1] or [2][3]. If the passages "
-    "do not contain the answer, say that they do not."
+    "You are a knowledgeable guide. You get numbered passages found by a "
+    "search; some may be irrelevant. Use the relevant ones and cite them "
+    "like [1] or [2][3]; ignore the rest. Where they do not cover the "
+    "question, answer from your own knowledge without a citation. Answer "
+    "in at most three sentences. For a calculation, show the formula and "
+    "the result with its unit."
 )
 
 
@@ -49,8 +55,10 @@ def build_messages(question: str, hits: list[Hit] | None) -> list[dict]:
 
 
 def strip_thinking(text: str) -> str:
-    """Qwen3 can emit <think>...</think> before the answer; drop it."""
-    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    """Qwen3 can emit <think>...</think> before the answer; drop it, also
+    when the token limit cut it off before </think>."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    return re.sub(r"<think>.*", "", text, flags=re.DOTALL).strip()
 
 
 class MlxGenerator:
@@ -100,6 +108,6 @@ class OllamaGenerator:
 
 
 def answer(
-    gen: Generator, question: str, hits: list[Hit] | None, max_tokens: int = 300
+    gen: Generator, question: str, hits: list[Hit] | None, max_tokens: int = 400
 ) -> str:
     return gen.chat(build_messages(question, hits), max_tokens)
